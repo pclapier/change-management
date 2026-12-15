@@ -35,7 +35,7 @@ REPO = os.environ.get("GITHUB_REPOSITORY", "")
 PR = os.environ.get("PR_NUMBER", "")
 PR_AUTHOR = os.environ.get("PR_AUTHOR", "")
 DEPTH = int(CFG.get("depth", 3))
-
+HIDDEN_PLATFORMS = set(CFG.get("hide_platforms", []))
 
 def http(method, url, token, body=None, accept="application/json"):
     data = json.dumps(body).encode() if body is not None else None
@@ -157,6 +157,8 @@ def describe(urn, node, detail):
         # urn:li:dataset:(urn:li:dataPlatform:<platform>,<qualified name>,<env>)
         qualified = urn[urn.index(",") + 1:urn.rindex(",")]
         platform = platform or urn.split("dataPlatform:")[1].split(",")[0]
+        if name.startswith("urn:li:dataPlatform:"):
+            name = qualified
         if platform in ("snowflake", "postgres", "databricks"):
             name = qualified.upper() if platform == "snowflake" else qualified
         kind = kind if kind != "dataset" else "Dataset"
@@ -178,6 +180,25 @@ def collapse_queries(edges):
     return out
 
 
+def bridge_jobs(edges):
+    """Job nodes are how a dataset edge was made, not assets. Connect their inputs to their outputs."""
+    is_job = lambda u: u.startswith("urn:li:dataJob:")
+    ins, outs = {}, {}
+    for e in edges:
+        if is_job(e["downstream"]):
+            ins.setdefault(e["downstream"], []).append(e["upstream"])
+        if is_job(e["upstream"]):
+            outs.setdefault(e["upstream"], []).append(e["downstream"])
+    kept = [e for e in edges if not is_job(e["upstream"]) and not is_job(e["downstream"])]
+    for job, ups in ins.items():
+        kept += [{"upstream": u, "downstream": d} for u in ups for d in outs.get(job, [])]
+    return [dict(t) for t in {tuple(sorted(e.items())) for e in kept}]
+
+
+def platform_of(urn):
+    return urn.split("dataPlatform:")[1].split(",")[0] if urn.startswith("urn:li:dataset:") else ""
+
+
 def impact_for(asset):
     urn = asset["urn"]
     graph = beacon(f"/lineage/{enc(urn)}", direction="both", depth=DEPTH)
@@ -188,7 +209,11 @@ def impact_for(asset):
     result = {}
     for direction in ("upstream", "downstream"):
         rows = []
-        for u, d in hops(urn, edges, direction).items():
+        reach = hops(urn, bridge_jobs(edges), direction)
+        reach.update({u: d for u, d in hops(urn, edges, direction).items() if u.startswith("urn:li:dataJob:")})
+        for u, d in reach.items():
+            if platform_of(u) in HIDDEN_PLATFORMS:
+                continue
             node = nodes.get(u, {"urn": u})
             try:
                 detail = beacon(f"/assets/{enc(u)}")
