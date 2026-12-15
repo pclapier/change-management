@@ -13,7 +13,6 @@ Standard library only. Beacon API: /beacon/api/v2/public (Bearer token).
 import ast
 import json
 import os
-import re
 import subprocess
 import sys
 import urllib.error
@@ -174,15 +173,13 @@ def describe(urn, node, detail):
         inner = urn[urn.index("dataFlow:(") + 10:urn.index(")")]
         platform, flow = inner.split(",")[0], inner.split(",")[1]
         task = urn[urn.index(")") + 2:-1].split("/")[-1]
-        name, kind = f"{re.sub(r'^.*\.(?:ec2|com|internal|local)_', '', flow)} / {task}", "Job"
+        name, kind = f"{flow} / {task}", "Job"
     elif urn.startswith("urn:li:dataset:"):
         # urn:li:dataset:(urn:li:dataPlatform:<platform>,<qualified name>,<env>)
         qualified = urn[urn.index(",") + 1:urn.rindex(",")]
         platform = platform or urn.split("dataPlatform:")[1].split(",")[0]
         if name.startswith("urn:li:dataPlatform:"):
             name = qualified
-        if platform in ("snowflake", "postgres", "databricks"):
-            name = qualified.upper() if platform == "snowflake" else qualified
         kind = kind if kind != "dataset" else "Dataset"
     return name, kind, platform
 
