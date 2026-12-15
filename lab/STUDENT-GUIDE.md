@@ -76,10 +76,10 @@ You need:
 | A GitHub account | github.com |
 | Beacon tenant URL, tenant id, and a login with Editor or Admin | Instructor |
 | Remote Executor package (`beacon-remote-agent-split-...`) | Instructor, or **Download Agent** on the Remote Executors page |
-| Plugin wheels: `beacon_airflow_plugin-*.whl` and `acryl_datahub-*.whl` | Instructor |
+| Plugin wheel: `beacon_airflow_plugin-*.whl` | Instructor |
 | Starter repo files | Instructor |
 
-The plugin is **not** on PyPI. Use only the wheels from your instructor.
+The plugin is **not** on PyPI. Use only the wheel from your instructor.
 
 Write these down. You will use them often:
 
@@ -115,7 +115,7 @@ AGENT_ID     = <a name you choose, for example lab-agent-01>
    │   ├── Dockerfile
    │   ├── docker-compose.yaml
    │   ├── install-airflow.sh
-   │   └── wheels/                    <- create this folder, put the two .whl files here
+   │   └── wheels/                    <- create this folder, put the .whl file here
    ├── .github/
    │   ├── workflows/beacon-impact.yml
    │   ├── scripts/beacon_impact.py
@@ -124,7 +124,7 @@ AGENT_ID     = <a name you choose, for example lab-agent-01>
    └── .gitignore
    ```
 
-4. Make the wheels folder: `mkdir -p airflow/wheels`.
+4. Make the wheel folder: `mkdir -p airflow/wheels`.
 5. Set your tenant in `.github/beacon.json`:
    ```json
    {
@@ -279,7 +279,7 @@ To revoke: call `DELETE` on the same URL. It stops in about 30 seconds.
 
 ### Do it
 
-1. Put the two wheels in `airflow/wheels/`.
+1. Put the wheel in `airflow/wheels/`.
 2. Make sure the token is in your shell:
    ```bash
    export BEACON_INGEST_TOKEN='bdi_...'
@@ -519,7 +519,7 @@ Both files are known to Beacon here, so this PR can turn green once the owners a
 | DAG fails: `No such file or directory: data/output/...` | `data/output/.gitkeep` is missing from your repo | Add it (Part 1) |
 | DAG fails: `Permission denied` on `data/output` (Linux) | The Airflow user cannot write to the folder | `chmod -R a+w data` |
 | DAG and task appear but no files | Datasets not declared | Check `inlets` and `outlets` |
-| `No module named datahub_airflow_plugin` | Wheels not in the image | Put both wheels in `airflow/wheels/`, rebuild |
+| `No module named datahub_airflow_plugin` | Wheel not in the image | Put the wheel in `airflow/wheels/`, rebuild |
 | The Action says `BEACON_API_TOKEN secret is not set` | Missing secret, or PR from a fork | Part 7; use a branch in the same repo |
 | `401` from the Action | Beacon API token expired or wrong | Make a new one in Part 6 |
 | Action says "not found in Beacon" for a file you expect | No DAG run has created it yet | Run the DAG, then re-run the check |
