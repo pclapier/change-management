@@ -294,23 +294,30 @@ def main():
 
     for dag_file in dag_files:
         declared = dag_datasets(dag_file)
-        body.append(f"### `{dag_file}`\n")
+        reads = [p for r, p in declared if r == "input"]
+        writes = [p for r, p in declared if r == "output"]
         if not declared:
-            body.append("> [!NOTE]\n> No `inlets` or `outlets` found in this DAG, so there is nothing to look up in Beacon.\n")
+            body.append(f"### `{dag_file}`\n\n> [!NOTE]\n> No `inlets` or `outlets` found in this DAG, so there is nothing to look up in Beacon.\n")
             continue
-        new_inputs = [p for r, p in declared if r == "input" and not resolve_dataset(p)]
+        found = {path: resolve_dataset(path) for _, path in declared}
+        unknown = [p for p in reads if not found[p]]
+        body.append(f"### `{dag_file}`\n")
+        body.append("**Reads** " + ", ".join(f"`{p}`" + (" (new, not in Beacon)" if p in unknown else "") for p in reads)
+                    + "  \n**Writes** " + ", ".join(f"`{p}`" for p in writes) + "\n")
+        if unknown:
+            blockers += [f"{p} (not found in Beacon)" for p in unknown]
+            body.append("> [!WARNING]\n> **Beacon has no lineage for " + ", ".join(f"`{p}`" for p in unknown)
+                        + ".** What it feeds is unknown until the DAG runs. Treat everything this DAG writes as impacted: "
+                        + ", ".join(f"`{p}`" for p in writes) + ".\n")
+
+        impacts, tables = {}, []
         for role, path in declared:
-            body.append(f"#### {role}: `{path}`\n")
-            asset = resolve_dataset(path)
+            asset = found[path]
             if not asset:
-                body.append(f"> [!CAUTION]\n> `{path}` was not found in Beacon. Lineage impact is unknown.\n")
-                blockers.append(f"{path} (not found in Beacon)")
-                if role == "input":
-                    outputs = ", ".join(f"`{p}`" for r, p in declared if r == "output")
-                    body.append(f"> [!WARNING]\n> **This DAG now reads `{path}`.** Beacon has no lineage for it, so what it feeds is unknown until the DAG runs. Outputs of this DAG that will be impacted: {outputs}.\n")
                 continue
             detail = beacon(f"/assets/{enc(asset['urn'])}")
             imp = impact_for(asset)
+            impacts[path] = imp
             self_row = {"urn": asset["urn"], "name": path, "owners": detail.get("owners") or []}
             if not self_row["owners"]:
                 blockers.append(path)
@@ -320,15 +327,23 @@ def main():
                 for o in r["owners"]:
                     login = github_login(o["urn"])
                     (reviewers if login else unmapped).add(login or owner_id(o["urn"]))
+            tables.append((role, path, self_row, imp))
 
-            body.append(f"**Owner**: {owner_cell(self_row['owners'])}\n")
-            if role == "output" and new_inputs:
-                names = ", ".join(f"`{p}`" for p in new_inputs)
-                body.append(f"> [!WARNING]\n> **This output is impacted.** The DAG now reads {names}, which is not in Beacon. The upstream table below is what Beacon recorded before this change and will be replaced when the DAG runs.\n")
-            body.append(f"**Downstream: {len(imp['downstream'])} assets can break** (depth up to {DEPTH})\n")
-            body.append(table(imp["downstream"]))
-            body.append(f"**Upstream: {len(imp['upstream'])} assets feed it** (depth up to {DEPTH})\n")
+        body.append("#### Downstream impact\n")
+        for role, path, self_row, imp in tables:
+            if role != "output":
+                continue
+            if imp["downstream"]:
+                body.append(f"**{len(imp['downstream'])} assets can break** when `{path}` changes (owner: {owner_cell(self_row['owners'])})\n")
+                body.append(table(imp["downstream"]))
+            else:
+                body.append(f"Nothing in Beacon reads `{path}` (depth {DEPTH}). Owner: {owner_cell(self_row['owners'])}\n")
+
+        body.append("<details><summary>Upstream lineage as Beacon recorded it before this change</summary>\n")
+        for role, path, self_row, imp in tables:
+            body.append(f"**`{path}`**\n")
             body.append(table(imp["upstream"]))
+        body.append("</details>\n")
 
     if missing:
         names = "\n".join(f"> - `{r['name']}`" for r in {r["urn"]: r for r in missing}.values())
