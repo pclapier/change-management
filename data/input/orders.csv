@@ -3,3 +3,4 @@ order_id,customer,amount,status
 2,globex,80.00,pending
 3,initech,45.25,shipped
 4,umbrella,300.00,
+5,hooli,99.99,shipped
