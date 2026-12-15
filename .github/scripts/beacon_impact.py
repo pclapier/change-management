@@ -298,12 +298,16 @@ def main():
         if not declared:
             body.append("> [!NOTE]\n> No `inlets` or `outlets` found in this DAG, so there is nothing to look up in Beacon.\n")
             continue
+        new_inputs = [p for r, p in declared if r == "input" and not resolve_dataset(p)]
         for role, path in declared:
             body.append(f"#### {role}: `{path}`\n")
             asset = resolve_dataset(path)
             if not asset:
                 body.append(f"> [!CAUTION]\n> `{path}` was not found in Beacon. Lineage impact is unknown.\n")
                 blockers.append(f"{path} (not found in Beacon)")
+                if role == "input":
+                    outputs = ", ".join(f"`{p}`" for r, p in declared if r == "output")
+                    body.append(f"> [!WARNING]\n> **This DAG now reads `{path}`.** Beacon has no lineage for it, so what it feeds is unknown until the DAG runs. Outputs of this DAG that will be impacted: {outputs}.\n")
                 continue
             detail = beacon(f"/assets/{enc(asset['urn'])}")
             imp = impact_for(asset)
@@ -318,6 +322,9 @@ def main():
                     (reviewers if login else unmapped).add(login or owner_id(o["urn"]))
 
             body.append(f"**Owner**: {owner_cell(self_row['owners'])}\n")
+            if role == "output" and new_inputs:
+                names = ", ".join(f"`{p}`" for p in new_inputs)
+                body.append(f"> [!WARNING]\n> **This output is impacted.** The DAG now reads {names}, which is not in Beacon. The upstream table below is what Beacon recorded before this change and will be replaced when the DAG runs.\n")
             body.append(f"**Downstream: {len(imp['downstream'])} assets can break** (depth up to {DEPTH})\n")
             body.append(table(imp["downstream"]))
             body.append(f"**Upstream: {len(imp['upstream'])} assets feed it** (depth up to {DEPTH})\n")
