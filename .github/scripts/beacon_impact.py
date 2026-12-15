@@ -17,6 +17,8 @@ import re
 import subprocess
 import sys
 import urllib.error
+import hashlib
+import time
 import urllib.parse
 import urllib.request
 from collections import deque
@@ -35,7 +37,7 @@ REPO = os.environ.get("GITHUB_REPOSITORY", "")
 PR = os.environ.get("PR_NUMBER", "")
 PR_AUTHOR = os.environ.get("PR_AUTHOR", "")
 DEPTH = int(CFG.get("depth", 3))
-HIDDEN_PLATFORMS = set(CFG.get("hide_platforms", []))
+CALLS = []
 
 def http(method, url, token, body=None, accept="application/json"):
     data = json.dumps(body).encode() if body is not None else None
@@ -56,13 +58,31 @@ def http(method, url, token, body=None, accept="application/json"):
             return e.code, {"message": raw[:500]}
 
 
+def summarize(body):
+    if not isinstance(body, dict):
+        return ""
+    if "edges" in body:
+        return f"{len(body.get('nodes', []))} nodes, {len(body['edges'])} edges"
+    if "items" in body:
+        return f"{len(body['items'])} items"
+    return f"owners: {len(body.get('owners') or [])}" if "owners" in body else ""
+
+
 def beacon(path, **params):
     q = {k: v for k, v in params.items() if v is not None}
     url = f"{BEACON}{path}" + ("?" + urllib.parse.urlencode(q) if q else "")
+    started = time.time()
     status, body = http("GET", url, BEACON_TOKEN)
+    CALLS.append({"url": url, "status": status, "ms": int((time.time() - started) * 1000),
+                  "digest": hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:10],
+                  "shape": summarize(body)})
     if status != 200:
         raise RuntimeError(f"Beacon GET {path} returned {status}: {json.dumps(body)[:300]}")
     return body
+
+
+def mask(token):
+    return f"****{token[-4:]} (sha256 {hashlib.sha256(token.encode()).hexdigest()[:8]})" if token else "(none)"
 
 
 def gh(method, path, body=None):
@@ -195,11 +215,25 @@ def bridge_jobs(edges):
     return [dict(t) for t in {tuple(sorted(e.items())) for e in kept}]
 
 
+def internal_datasets(edges, declared):
+    """Datasets touched only by the DAG's own jobs and not declared by the DAG: working tables inside a task, not assets others depend on."""
+    is_job = lambda u: u.startswith("urn:li:dataJob:")
+    own_jobs = {e["upstream"] if is_job(e["upstream"]) else e["downstream"]
+                for e in edges if (e["upstream"] in declared) != (e["downstream"] in declared)
+                and (is_job(e["upstream"]) or is_job(e["downstream"]))}
+    touching = {}
+    for e in edges:
+        for node, other in ((e["upstream"], e["downstream"]), (e["downstream"], e["upstream"])):
+            touching.setdefault(node, set()).add(other)
+    return {n for n, others in touching.items()
+            if n.startswith("urn:li:dataset:") and n not in declared and others <= own_jobs}
+
+
 def platform_of(urn):
     return urn.split("dataPlatform:")[1].split(",")[0] if urn.startswith("urn:li:dataset:") else ""
 
 
-def impact_for(asset):
+def impact_for(asset, declared=frozenset()):
     urn = asset["urn"]
     graph = beacon(f"/lineage/{enc(urn)}", direction="both", depth=DEPTH)
     nodes = {n["urn"]: n for n in graph.get("nodes", [])}
@@ -207,12 +241,13 @@ def impact_for(asset):
     if os.environ.get("BEACON_DEBUG"):
         print("::group::lineage graph"); print(json.dumps(graph)); print("::endgroup::")
     result = {}
+    internal = internal_datasets(graph.get("edges", []), declared)
     for direction in ("upstream", "downstream"):
         rows = []
         reach = hops(urn, bridge_jobs(edges), direction)
         reach.update({u: d for u, d in hops(urn, edges, direction).items() if u.startswith("urn:li:dataJob:")})
         for u, d in reach.items():
-            if platform_of(u) in HIDDEN_PLATFORMS:
+            if u in internal:
                 continue
             node = nodes.get(u, {"urn": u})
             try:
@@ -310,13 +345,14 @@ def main():
                         + ".** What it feeds is unknown until the DAG runs. Treat everything this DAG writes as impacted: "
                         + ", ".join(f"`{p}`" for p in writes) + ".\n")
 
+        declared_urns = {a["urn"] for a in found.values() if a}
         impacts, tables = {}, []
         for role, path in declared:
             asset = found[path]
             if not asset:
                 continue
             detail = beacon(f"/assets/{enc(asset['urn'])}")
-            imp = impact_for(asset)
+            imp = impact_for(asset, declared_urns)
             impacts[path] = imp
             self_row = {"urn": asset["urn"], "name": path, "owners": detail.get("owners") or []}
             if not self_row["owners"]:
@@ -364,6 +400,14 @@ def main():
         if status != 201:
             print(f"::warning::Could not request @{login}: {status} {json.dumps(resp)[:200]}")
 
+    body.append("### Evidence: Beacon API calls made by this check\n")
+    body.append(f"Base `{BEACON}` · header `Authorization: Bearer {mask(BEACON_TOKEN)}` · "
+                f"run {time.strftime('%Y-%m-%d %H:%M:%SZ', time.gmtime())} · every table above is built from these responses only.\n")
+    body.append("<details><summary>" + f"{len(CALLS)} calls" + "</summary>\n")
+    body.append("| # | Request | HTTP | ms | Response | sha256 |\n|:-:|---|:-:|--:|---|---|")
+    for i, c in enumerate(CALLS, 1):
+        body.append(f"| {i} | `GET {urllib.parse.unquote(c['url'].replace(BEACON, ''))}` | {c['status']} | {c['ms']} | {c['shape']} | `{c['digest']}` |")
+    body.append("\n</details>\n")
     body.append("### Approvers\n")
     if requested:
         body.append("Review requested from asset owners: " + ", ".join(f"@{r}" for r in requested) + "\n")
