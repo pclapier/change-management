@@ -215,12 +215,11 @@ def bridge_jobs(edges):
     return [dict(t) for t in {tuple(sorted(e.items())) for e in kept}]
 
 
-def internal_datasets(edges, declared):
-    """Datasets touched only by the DAG's own jobs and not declared by the DAG: working tables inside a task, not assets others depend on."""
-    is_job = lambda u: u.startswith("urn:li:dataJob:")
-    own_jobs = {e["upstream"] if is_job(e["upstream"]) else e["downstream"]
-                for e in edges if (e["upstream"] in declared) != (e["downstream"] in declared)
-                and (is_job(e["upstream"]) or is_job(e["downstream"]))}
+def internal_datasets(edges, inputs, outputs):
+    """Datasets touched only by the DAG's own jobs (jobs that write its outputs or read its inputs) and not declared by the DAG: working tables inside a task."""
+    declared = inputs | outputs
+    own_jobs = {e["upstream"] for e in edges if e["downstream"] in outputs and e["upstream"].startswith("urn:li:dataJob:")}
+    own_jobs |= {e["downstream"] for e in edges if e["upstream"] in inputs and e["downstream"].startswith("urn:li:dataJob:")}
     touching = {}
     for e in edges:
         for node, other in ((e["upstream"], e["downstream"]), (e["downstream"], e["upstream"])):
@@ -233,7 +232,7 @@ def platform_of(urn):
     return urn.split("dataPlatform:")[1].split(",")[0] if urn.startswith("urn:li:dataset:") else ""
 
 
-def impact_for(asset, declared=frozenset()):
+def impact_for(asset, inputs=frozenset(), outputs=frozenset()):
     urn = asset["urn"]
     graph = beacon(f"/lineage/{enc(urn)}", direction="both", depth=DEPTH)
     nodes = {n["urn"]: n for n in graph.get("nodes", [])}
@@ -241,7 +240,7 @@ def impact_for(asset, declared=frozenset()):
     if os.environ.get("BEACON_DEBUG"):
         print("::group::lineage graph"); print(json.dumps(graph)); print("::endgroup::")
     result = {}
-    internal = internal_datasets(graph.get("edges", []), declared)
+    internal = internal_datasets(graph.get("edges", []), inputs, outputs)
     for direction in ("upstream", "downstream"):
         rows = []
         reach = hops(urn, bridge_jobs(edges), direction)
@@ -345,14 +344,15 @@ def main():
                         + ".** What it feeds is unknown until the DAG runs. Treat everything this DAG writes as impacted: "
                         + ", ".join(f"`{p}`" for p in writes) + ".\n")
 
-        declared_urns = {a["urn"] for a in found.values() if a}
+        in_urns = {found[p]["urn"] for p in reads if found[p]}
+        out_urns = {found[p]["urn"] for p in writes if found[p]}
         impacts, tables = {}, []
         for role, path in declared:
             asset = found[path]
             if not asset:
                 continue
             detail = beacon(f"/assets/{enc(asset['urn'])}")
-            imp = impact_for(asset, declared_urns)
+            imp = impact_for(asset, in_urns, out_urns)
             impacts[path] = imp
             self_row = {"urn": asset["urn"], "name": path, "owners": detail.get("owners") or []}
             if not self_row["owners"]:
