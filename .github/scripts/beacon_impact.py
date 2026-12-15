@@ -5,7 +5,7 @@ For every Airflow DAG file changed in the PR:
   1. read the files the DAG declares as inlets and outlets and resolve each to a Beacon dataset
   2. read upstream and downstream lineage (depth from .github/beacon.json)
   3. read the owners of every asset in that lineage
-  4. post one comment on the PR, request the owners as reviewers,
+  4. write the result into the PR description, request the owners as reviewers,
      and flag assets that have no owner
 
 Standard library only. Beacon API: /beacon/api/v2/public (Bearer token).
@@ -25,6 +25,8 @@ from collections import deque
 from pathlib import Path
 
 MARKER = "<!-- beacon-impact -->"
+BLOCK_END = "<!-- /beacon-impact -->"
+BODY_LIMIT = 60000
 ROOT = Path(__file__).resolve().parents[2]
 CFG = json.loads((ROOT / ".github/beacon.json").read_text())
 OWNER_MAP = json.loads((ROOT / ".github/beacon-owners.json").read_text()).get("owners", {})
@@ -315,6 +317,18 @@ def table(rows):
     return "\n".join(out) + "\n"
 
 
+def put_in_description(description, text):
+    """Replace the block between the markers, or append it. The author's own text is kept."""
+    if len(text) > BODY_LIMIT:
+        text = text[:BODY_LIMIT] + "\n\n_Report cut: it was too long for a PR description. See the job summary of this run._"
+    block = f"{MARKER}\n{text}\n{BLOCK_END}"
+    start = description.find(MARKER)
+    end = description.find(BLOCK_END, start) if start >= 0 else -1
+    if start >= 0 and end >= 0:
+        return description[:start] + block + description[end + len(BLOCK_END):]
+    return (description.rstrip() + "\n\n" if description.strip() else "") + block
+
+
 def main():
     if not BEACON_TOKEN:
         sys.exit("::error::BEACON_API_TOKEN secret is not set on this repository.")
@@ -323,7 +337,7 @@ def main():
         print("No DAG files changed.")
         return
 
-    body = [MARKER, "## Beacon impact analysis", ""]
+    body = ["## Beacon impact analysis", ""]
     reviewers, unmapped, missing, blockers = set(), set(), [], []
 
     for dag_file in dag_files:
@@ -423,15 +437,18 @@ def main():
     body.append(f"<sub>Source: Beacon REST API, lineage depth {DEPTH} · commit {os.environ['HEAD_SHA'][:7]}</sub>")
     text = "\n".join(body)
 
-    # one comment per PR, updated on every push
+    status, pr = gh("GET", f"/pulls/{PR}")
+    if status != 200:
+        sys.exit(f"::error::Could not read PR {PR}: {status} {json.dumps(pr)[:300]}")
+    status, resp = gh("PATCH", f"/pulls/{PR}", {"body": put_in_description(pr.get("body") or "", text)})
+    if status != 200:
+        sys.exit(f"::error::Could not write PR description: {status} {json.dumps(resp)[:300]}")
+
+    # remove the comment older versions of this check posted
     _, comments = gh("GET", f"/issues/{PR}/comments?per_page=100")
-    existing = next((c for c in comments or [] if MARKER in (c.get("body") or "")), None)
-    if existing:
-        status, resp = gh("PATCH", f"/issues/comments/{existing['id']}", {"body": text})
-    else:
-        status, resp = gh("POST", f"/issues/{PR}/comments", {"body": text})
-    if status not in (200, 201):
-        sys.exit(f"::error::Could not write PR comment: {status} {json.dumps(resp)[:300]}")
+    for c in comments or []:
+        if (c.get("body") or "").startswith(MARKER) and BLOCK_END not in c["body"]:
+            gh("DELETE", f"/issues/comments/{c['id']}")
 
     label = CFG.get("missing_owner_label")
     if label:
