@@ -1,4 +1,3 @@
-__pycache__/
-*.pyc
-.env
 data/output/*.csv
+airflow/wheels
+.env
