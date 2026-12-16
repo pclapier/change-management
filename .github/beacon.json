@@ -1,5 +1,5 @@
 {
-  "base_url": "https://se1.platform.bmc.com",
+  "base_url": "https://se6.platform.bmc.com",
   "depth": 2,
   "block_when_changed_asset_has_no_owner": true,
   "missing_owner_label": "beacon: missing owner"
